@@ -1,7 +1,9 @@
 // Command packgen builds the vibe-time sound pack repository: it mirrors
 // a source sound library (<category>/<file>.m4a) into <repo>/sounds/,
 // prunes pack files the source no longer has, and writes <repo>/manifest.json
-// with every file's size and SHA-256.
+// with every file's size and SHA-256. It also prebuilds <repo>/core.zip
+// (the whole core library in a GitHub-archive layout) for HuggingFace's
+// dist branch, where it serves the client's cold-start single request.
 //
 // The manifest is what the app fetches at runtime; the client downloads
 // files per the manifest and verifies them against the hash. Run it again
@@ -11,6 +13,7 @@
 package main
 
 import (
+	"archive/zip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -123,8 +126,16 @@ func main() {
 		fatal(err)
 	}
 	unlabeled := writeLabels(*repo, files)
-	fmt.Printf("声音包生成完成：%d 个文件，%.1f MB，version %d（清理 %d 个旧文件，%d 个待命名）\n→ %s\n",
-		len(files), float64(total)/1024/1024, next, pruned, unlabeled, *repo)
+	zipChanged, err := buildCoreZip(*repo, files)
+	if err != nil {
+		fatal(err)
+	}
+	zipNote := "core.zip 未变化"
+	if zipChanged {
+		zipNote = "core.zip 已更新"
+	}
+	fmt.Printf("声音包生成完成：%d 个文件，%.1f MB，version %d（清理 %d 个旧文件，%d 个待命名，%s）\n→ %s\n",
+		len(files), float64(total)/1024/1024, next, pruned, unlabeled, zipNote, *repo)
 }
 
 // labelsFile is the hand-editable name mapping the app reads at runtime.
@@ -197,6 +208,63 @@ func writeLabels(repo string, files []manifestFile) int {
 		fatal(err)
 	}
 	return unlabeled
+}
+
+// buildCoreZip packs the repository's sounds plus its manifest and labels
+// into <repo>/core.zip — HuggingFace serves no repository archive, so this
+// prebuilt zip rides on the HF dist branch and covers the client's
+// cold-start single request. Entries mirror a GitHub branch archive's
+// layout: everything under "<repo>-master/", the prefix the client's
+// extraction strips. Rebuilding is skipped when the bytes did not change,
+// so an unchanged pack never rewrites the ~48MB file.
+func buildCoreZip(repo string, files []manifestFile) (changed bool, err error) {
+	entries := make([]string, 0, len(files)+2)
+	entries = append(entries, "manifest.json", "labels.json")
+	for _, f := range files {
+		entries = append(entries, filepath.FromSlash(f.Path))
+	}
+	tmp := filepath.Join(repo, "core.zip.tmp")
+	out, err := os.Create(tmp)
+	if err != nil {
+		return false, err
+	}
+	fail := func(err error) (bool, error) {
+		out.Close()
+		os.Remove(tmp)
+		return false, err
+	}
+	zw := zip.NewWriter(out)
+	const prefix = "vibe-time-sound-master/"
+	for _, rel := range entries {
+		w, err := zw.Create(prefix + filepath.ToSlash(rel))
+		if err != nil {
+			return fail(err)
+		}
+		data, err := os.ReadFile(filepath.Join(repo, rel))
+		if err != nil {
+			return fail(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			return fail(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return fail(err)
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(tmp)
+		return false, err
+	}
+	if sum, _, err := hashFile(tmp); err == nil {
+		if old, _, err := hashFile(filepath.Join(repo, "core.zip")); err == nil && old == sum {
+			os.Remove(tmp)
+			return false, nil
+		}
+	}
+	if err := os.Rename(tmp, filepath.Join(repo, "core.zip")); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // hashFile returns a file's SHA-256 hex digest and size.

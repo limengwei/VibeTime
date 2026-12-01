@@ -40,9 +40,9 @@ import (
 // which manifest.json, labels.json and the core files' Paths live (the
 // repository's master branch); cloudRaw is the cloud branch's raw base,
 // where cloud-manifest.json and the on-demand tier's files live — the
-// branch split keeps the master zip a pure core download. archive, when
-// set, serves the whole master branch as a zip (gitee's
-// repository/archive endpoint, GitHub's codeload), which a cold start
+// branch split keeps the core download pure. archive, when set, serves
+// the whole master branch as a zip (the prebuilt core.zip on
+// HuggingFace's dist branch, GitHub's codeload), which a cold start
 // fetches in one request.
 type source struct {
 	raw      string
@@ -50,11 +50,13 @@ type source struct {
 	archive  string
 }
 
-// Sources are the places the pack is served from. gitee first (no mirror
-// needed in mainland China), GitHub behind it. VIBE_PACK_SOURCES
-// (comma-separated) overrides the raw URLs, for mirrors and local testing;
-// such a source serves both branches from one root and has no archive,
-// falling back to file-by-file.
+// Sources are the places the pack is served from. HuggingFace hosts the
+// pack as a dataset, hf-mirror.com (its mainland-China mirror) in front of
+// huggingface.co; the GitHub and gitee remotes stay behind them as
+// fallbacks — released binaries fetch from them, so they keep syncing.
+// VIBE_PACK_SOURCES (comma-separated) overrides the raw URLs, for mirrors
+// and local testing; such a source serves both branches from one root and
+// has no archive, falling back to file-by-file.
 var Sources = defaultSources()
 
 func defaultSources() []source {
@@ -71,26 +73,38 @@ func defaultSources() []source {
 	}
 	// Mirror availability swings by region and by the day, so fetch races
 	// every source at once (see fetch) and the list carries them all:
-	// whichever answers first wins. Archives only ride on sources whose
-	// URL shape is known to serve them; gitee's archive endpoint sits
-	// behind risk-control captcha pages and stays off.
-	const repo = "limengwei/vibe-time-sound"
+	// whichever answers first wins. The order still matters for the
+	// archive chain (see fetchArchive), which tries sources in turn —
+	// domestic mirrors lead, foreign direct connections trail. Archives
+	// only ride on sources whose URL shape is known to serve them; gitee's
+	// archive endpoint sits behind risk-control captcha pages and stays
+	// off. HuggingFace serves no repository archive at all, so packgen
+	// prebuilds core.zip onto the dist branch for the cold-start request.
+	const (
+		repo   = "limengwei/vibe-time-sound"   // GitHub and gitee, the legacy homes
+		hfRepo = "limengweiwei/vibe-time-sound" // HuggingFace dataset, the primary
+	)
 	raw := "https://raw.githubusercontent.com/" + repo + "/master"
 	cloudRaw := "https://raw.githubusercontent.com/" + repo + "/cloud"
 	zip := "https://github.com/" + repo + "/archive/refs/heads/master.zip"
 	mirror := func(base string) source {
 		return source{raw: base + "/" + raw, cloudRaw: base + "/" + cloudRaw, archive: base + "/" + zip}
 	}
+	hf := func(host string) source {
+		base := "https://" + host + "/datasets/" + hfRepo + "/resolve"
+		return source{
+			raw:      base + "/master",
+			cloudRaw: base + "/cloud",
+			archive:  base + "/dist/core.zip",
+		}
+	}
 	return []source{
+		hf("hf-mirror.com"),
+		hf("huggingface.co"),
 		mirror("https://gh-proxy.com"),
 		mirror("https://ghfast.top"),
-		mirror("https://ghproxy.net"),
-		mirror("https://github.akams.cn"),
-		mirror("https://gh.llkk.cc"),
-		mirror("https://hub.gitmirror.com"),
-		mirror("https://ghproxy.homeboyc.cn"),
-		{raw: raw, cloudRaw: cloudRaw, archive: "https://codeload.github.com/" + repo + "/zip/refs/heads/master"},
 		{raw: "https://gitee.com/limengwe/vibe-time-sound/raw/master", cloudRaw: "https://gitee.com/limengwe/vibe-time-sound/raw/cloud"},
+		{raw: raw, cloudRaw: cloudRaw, archive: "https://codeload.github.com/" + repo + "/zip/refs/heads/master"},
 	}
 }
 
@@ -629,10 +643,10 @@ func (p *Pack) fetchCloud(ctx context.Context) (*Manifest, error) {
 }
 
 // prefetch quietly fills the cache. A cold start (nothing cached) takes
-// the whole-repository zip in one request — gitee's archive streams at
-// several MB/s where its raw endpoint answers under one — while updates
-// and stragglers go file by file, so one changed sound never re-downloads
-// the pack. A file the user's Ensure already fetched is skipped.
+// the whole-pack zip in one request — hf-mirror's core.zip streams from
+// HuggingFace's CDN — while updates and stragglers go file by file, so
+// one changed sound never re-downloads the pack. A file the user's
+// Ensure already fetched is skipped.
 func (p *Pack) prefetch(ctx context.Context, m *Manifest) {
 	if p.cachedCount(m) == 0 {
 		if err := p.fetchArchive(ctx, m, nil, nil); err != nil {
