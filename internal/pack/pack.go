@@ -38,11 +38,11 @@ import (
 
 // source is one place the pack is served from: raw is the base URL under
 // which manifest.json, labels.json and the core files' Paths live (the
-// repository's master branch); cloudRaw is the cloud branch's raw base,
-// where cloud-manifest.json and the on-demand tier's files live — the
-// branch split keeps the core download pure. archive, when set, serves
-// the whole master branch as a zip (the prebuilt core.zip on
-// HuggingFace's dist branch), which a cold start fetches in one request.
+// dataset's main branch, HuggingFace's default); cloudRaw is the cloud
+// branch's raw base, where cloud-manifest.json and the on-demand tier's
+// files live — the branch split keeps the core download pure. archive,
+// when set, serves the whole main branch as a zip (the prebuilt core.zip
+// on the dist branch), which a cold start fetches in one request.
 type source struct {
 	raw      string
 	cloudRaw string
@@ -81,7 +81,7 @@ func defaultSources() []source {
 	hf := func(host string) source {
 		base := "https://" + host + "/datasets/" + hfRepo + "/resolve"
 		return source{
-			raw:      base + "/master",
+			raw:      base + "/main",
 			cloudRaw: base + "/cloud",
 			archive:  base + "/dist/core.zip",
 		}
