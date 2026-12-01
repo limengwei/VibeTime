@@ -1,28 +1,25 @@
 #!/usr/bin/env pwsh
 <#
-vibe-time 打包发布脚本
+vibe-time 发布脚本
 
-一条命令完成：版本号递增 → 测试 → 本地 nsgo 打包 → 提交 → 打 tag 推送。
-tag 推送后 GitHub Actions（build-windows.yml）自动构建 setup.exe 并创建
-GitHub Release（附件含 sha256 与安装脚本），无需手工上传。
+一条命令完成：版本号递增 → 测试 → 提交 → 打 tag 推送。
+tag 推送后 GitHub Actions（build-windows.yml）自动构建 setup.exe
+并创建 GitHub Release（附件含 sha256 与安装脚本），本地无需打包。
 
 用法：
     ./release.ps1                # patch 自动 +1（如 2.1.2 → 2.1.3）
     ./release.ps1 2.2.0          # 指定版本
-    ./release.ps1 -SkipBuild     # 跳过本地打包（信任 CI 构建，只跑测试）
     ./release.ps1 -SkipTest      # 跳过测试
 
 说明：
     - 版本号唯一来源是 nsgo.yaml 的 version 字段（dist/ 里的 .version、
-      安装脚本、setup.exe 均由 nsgo build 生成）。
-    - 本机 GOROOT 环境变量指向旧版 Go，脚本在构建期自动清空。
-    - nsgo build 结束会删除临时 syso；之后裸 go build 报缺文件时，
-      go clean -cache 可解（设计内行为）。
-    - 测试或打包失败会自动还原 nsgo.yaml，不产生半成品提交。
+      安装脚本、setup.exe 均由 CI 的 nsgo build 生成）。
+    - 本地 go test 是唯一测试门禁（CI 的 workflow 只构建不测试）。
+    - 本机 GOROOT 环境变量指向旧版 Go，脚本在测试期自动清空。
+    - 测试失败会自动还原 nsgo.yaml，不产生半成品提交。
 #>
 param(
     [string]$Version = '',
-    [switch]$SkipBuild,
     [switch]$SkipTest
 )
 
@@ -58,16 +55,10 @@ Write-Host "版本：$cur → $Version（tag $tag）" -ForegroundColor Green
 # ---------- 写入 nsgo.yaml ----------
 Set-Content -NoNewline nsgo.yaml ($yaml -replace "(?m)^version:\s*\S+", "version: $Version")
 
-# ---------- 测试 + 本地打包（失败则还原版本号） ----------
+# ---------- 测试门禁（失败则还原版本号） ----------
 try {
     if (-not $SkipTest) {
         Run 'go test ./...' { $env:GOROOT = $null; go test ./... }
-    }
-    if (-not $SkipBuild) {
-        Run 'go tool nsgo build' { $env:GOROOT = $null; go tool nsgo build }
-        $setup = Get-ChildItem "dist/releases/vibe-time-$Version-windows*-setup.exe" -ErrorAction SilentlyContinue
-        if (-not $setup) { throw "未找到 vibe-time-$Version 的 setup.exe，检查 nsgo build 输出" }
-        Write-Host ("产物：{0}（{1:N1} MB）" -f $setup.Name, ($setup.Length / 1MB))
     }
 } catch {
     git checkout -- nsgo.yaml
