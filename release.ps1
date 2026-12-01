@@ -52,11 +52,13 @@ $tag = "v$Version"
 if (git rev-parse -q --verify "refs/tags/$tag") { throw "tag $tag 已存在" }
 Write-Host "版本：$cur → $Version（tag $tag）" -ForegroundColor Green
 
-# ---------- 写入 nsgo.yaml ----------
-Set-Content -NoNewline nsgo.yaml ($yaml -replace "(?m)^version:\s*\S+", "version: $Version")
-
-# ---------- 测试门禁（失败则还原版本号） ----------
+# ---------- 写入 nsgo.yaml + 测试门禁（失败则还原版本号） ----------
 try {
+    # 用 .NET API 精确写入（UTF-8 无 BOM、不加尾换行），兼容各 pwsh 版本
+    [System.IO.File]::WriteAllText(
+        (Join-Path $PSScriptRoot 'nsgo.yaml'),
+        ($yaml -replace "(?m)^version:\s*\S+", "version: $Version"),
+        [System.Text.UTF8Encoding]::new($false))
     if (-not $SkipTest) {
         Run 'go test ./...' { $env:GOROOT = $null; go test ./... }
     }
