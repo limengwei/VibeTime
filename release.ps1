@@ -69,6 +69,7 @@ try {
 
 # ---------- 提交、打 tag、推送 ----------
 Run 'git commit' { git add nsgo.yaml; git commit -m "chore: 版本 $Version" }
+Run 'git tag' { git tag $tag }
 Run 'git push' { git push origin $branch $tag }
 
 Write-Host ""
